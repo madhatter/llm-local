@@ -58,6 +58,8 @@ type rootConfig struct {
 
 const sharedPort = 18888
 
+const idleTimeout = 15 * time.Minute
+
 var (
 	currentModel  string
 	serverProcess *exec.Cmd
@@ -68,6 +70,10 @@ var (
 	status       atomic.Pointer[statusResponse]
 	models       map[string]modelConfig
 	defaultModel string
+	// Last time the model was actively used (unix nanoseconds).
+	lastActivity atomic.Int64
+	// Number of in-flight proxied requests; idle stop is skipped while > 0.
+	inFlight atomic.Int64
 )
 
 func loadConfig() {
@@ -270,6 +276,7 @@ func expandHome(path string) string {
 	return path
 }
 
+// stopServer must be called with serverMu held.
 func stopServer() {
 	if serverProcess != nil && serverProcess.Process != nil {
 		log.Printf("Stopping server for '%s'...", currentModel)
@@ -427,6 +434,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		lastActivity.Store(time.Now().UnixNano())
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(switchResponse{
 			CurrentModel: currentModel,
@@ -435,6 +443,14 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Count before startServer so the idle checker cannot stop the model
+	// between startServer returning and the request being proxied.
+	inFlight.Add(1)
+	defer func() {
+		inFlight.Add(-1)
+		lastActivity.Store(time.Now().UnixNano())
+	}()
+
 	modelName := resolveModel(path)
 	realPath := stripPrefix(path, modelName)
 
@@ -442,6 +458,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	lastActivity.Store(time.Now().UnixNano())
 
 	// realPath keeps its leading slash when no model prefix was stripped.
 	upstream := fmt.Sprintf("http://127.0.0.1:%d/%s", sharedPort, strings.TrimPrefix(realPath, "/"))
@@ -522,8 +540,26 @@ func main() {
 	go func() {
 		<-sigCh
 		log.Println("\nShutting down orchestrator...")
+		serverMu.Lock()
 		stopServer()
 		os.Exit(0)
+	}()
+
+	// Idle timeout: stop the model server after 15 minutes of inactivity.
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			serverMu.Lock()
+			idle := currentModel != "" &&
+				inFlight.Load() == 0 &&
+				time.Since(time.Unix(0, lastActivity.Load())) > idleTimeout
+			if idle {
+				log.Printf("Idle timeout reached for '%s', stopping server...", currentModel)
+				stopServer()
+			}
+			serverMu.Unlock()
+		}
 	}()
 
 	addr := fmt.Sprintf(":%d", 8082)
