@@ -6,16 +6,16 @@ should leave the service buildable and running.
 
 ## Phase 0: Finish and ship the current fix
 
-- [ ] Review the current diff (idle timeout, `inFlight`, locking)
+- [x] Review the current diff (idle timeout, `inFlight`, locking)
   - `stopOnce` removed, `stopServer()` is called with `serverMu` held everywhere
   - `inFlight` is incremented before `startServer()` and decremented via `defer`
   - Shutdown handler takes `serverMu` before `stopServer()`
-- [ ] `go vet ./...` and `go build -race` without findings
-- [ ] Build, `systemctl --user restart llm-orchestrator`, verify:
+- [x] `go vet ./...` and `go build -race` without findings
+- [x] Commit
+- [ ] Build, `systemctl --user restart llm-orchestrator`, verify (pending: desktop PC offline):
   - Model unloads after 15 min idle (`journalctl --user -u llm-orchestrator`, `nvidia-smi`)
   - Switching models stops the previous `llama-server`
   - A generation longer than 15 min is not killed
-- [ ] Commit
 
 ## Phase 1: Move global state into a struct
 
