@@ -547,10 +547,10 @@ func (o *Orchestrator) runIdleChecker() {
 }
 
 func main() {
-	orchestatror := &Orchestrator{}
+	orchestrator := &Orchestrator{}
 
-	orchestatror.loadConfig()
-	orchestatror.setStatus("", "stopped")
+	orchestrator.loadConfig()
+	orchestrator.setStatus("", "stopped")
 
 	log.SetFlags(log.Ltime)
 
@@ -560,25 +560,25 @@ func main() {
 	go func() {
 		<-sigCh
 		log.Println("\nShutting down orchestrator...")
-		orchestatror.mu.Lock()
-		orchestatror.stopServer()
+		orchestrator.mu.Lock()
+		orchestrator.stopServer()
 		os.Exit(0)
 	}()
 
 	// Idle timeout: stop the model server after 15 minutes of inactivity.
-	go orchestatror.runIdleChecker()
+	go orchestrator.runIdleChecker()
 
 	addr := fmt.Sprintf(":%d", 8082)
 	log.Printf("Orchestrator listening on %s", addr)
 	log.Printf("Available models: %v", func() []string {
-		names := make([]string, 0, len(orchestatror.models))
-		for n := range orchestatror.models {
+		names := make([]string, 0, len(orchestrator.models))
+		for n := range orchestrator.models {
 			names = append(names, n)
 		}
 		return names
 	}())
 
-	if err := http.ListenAndServe(addr, http.HandlerFunc(orchestatror.handler)); err != nil {
+	if err := http.ListenAndServe(addr, http.HandlerFunc(orchestrator.handler)); err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }
