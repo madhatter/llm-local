@@ -57,11 +57,11 @@ type rootConfig struct {
 }
 
 type Orchestrator struct {
-	mu            sync.Mutex
-	currentModel  string
-	serverProcess *exec.Cmd
-	// Closed when the current llama-server process has exited.
-	serverExited chan struct{}
+	mu       sync.Mutex
+	launcher serverLauncher
+	handle   serverHandle
+
+	currentModel string
 
 	// Read by /status without taking serverMu, which is held during model loads.
 	status atomic.Pointer[statusResponse]
@@ -280,19 +280,18 @@ func expandHome(path string) string {
 
 // stopServer must be called with serverMu held.
 func (o *Orchestrator) stopServer() {
-	if o.serverProcess != nil && o.serverProcess.Process != nil {
+	if o.handle != nil {
 		log.Printf("Stopping server for '%s'...", o.currentModel)
-		o.serverProcess.Process.Signal(syscall.SIGTERM)
+		o.handle.Stop()
 		select {
-		case <-o.serverExited:
+		case <-o.handle.Exited():
 		case <-time.After(10 * time.Second):
-			o.serverProcess.Process.Kill()
-			<-o.serverExited
+			o.handle.Kill()
+			<-o.handle.Exited()
 		}
 		log.Println("Server stopped, VRAM freed.")
 	}
-	o.serverProcess = nil
-	o.serverExited = nil
+	o.handle = nil
 	o.currentModel = ""
 	o.setStatus("", "stopped")
 }
@@ -307,7 +306,7 @@ func (o *Orchestrator) setStatus(model, state string) {
 
 func (o *Orchestrator) serverHasExited() bool {
 	select {
-	case <-o.serverExited:
+	case <-o.handle.Exited():
 		return true
 	default:
 		return false
@@ -338,11 +337,60 @@ func (o *Orchestrator) waitReady(exited <-chan struct{}) error {
 	}
 }
 
+type serverHandle interface {
+	Exited() <-chan struct{}
+	Stop()
+	Kill()
+}
+
+type realHandle struct {
+	cmd    *exec.Cmd
+	exited <-chan struct{}
+}
+
+func (h *realHandle) Exited() <-chan struct{} {
+	return h.exited
+}
+
+func (h *realHandle) Stop() {
+	if h.cmd.Process != nil {
+		h.cmd.Process.Signal(syscall.SIGTERM)
+	}
+}
+
+func (h *realHandle) Kill() {
+	if h.cmd.Process != nil {
+		h.cmd.Process.Kill()
+	}
+}
+
+type serverLauncher interface {
+	Launch(cfg modelConfig) (serverHandle, error)
+}
+
+type realLauncher struct{}
+
+func (realLauncher) Launch(cfg modelConfig) (serverHandle, error) {
+	args := buildArgs(cfg)
+	cmd := exec.Command("llama-server", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("failed to start llama-server: %w", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(exited)
+	}()
+	return &realHandle{cmd: cmd, exited: exited}, nil
+}
+
 func (o *Orchestrator) startServer(modelName string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.currentModel == modelName && o.serverProcess != nil && !o.serverHasExited() {
+	if o.currentModel == modelName && o.handle != nil && !o.serverHasExited() {
 		return nil
 	}
 
@@ -350,34 +398,19 @@ func (o *Orchestrator) startServer(modelName string) error {
 
 	cfg, ok := o.models[modelName]
 	if !ok {
-		return fmt.Errorf("unknown model: %s", modelName)
+		return fmt.Errorf("model '%s' not found", modelName)
 	}
 
-	args := buildArgs(cfg)
 	log.Printf("Starting server for '%s'...", modelName)
-
-	o.serverProcess = exec.Command("llama-server", args...)
-	o.serverProcess.Stdout = os.Stdout
-	o.serverProcess.Stderr = os.Stderr
-	if err := o.serverProcess.Start(); err != nil {
-		o.serverProcess = nil
-		return fmt.Errorf("failed to start llama-server: %w", err)
+	handle, err := o.launcher.Launch(cfg)
+	if err != nil {
+		return err
 	}
-
-	cmd := o.serverProcess
-	exited := make(chan struct{})
-	go func() {
-		err := cmd.Wait()
-		log.Printf("llama-server for '%s' exited: %v", modelName, err)
-		// stopServer waits on exited before resetting the status, so this cannot override it.
-		o.setStatus(modelName, "exited")
-		close(exited)
-	}()
-	o.serverExited = exited
+	o.handle = handle
 	o.currentModel = modelName
 	o.setStatus(modelName, "loading")
 
-	if err := o.waitReady(exited); err != nil {
+	if err := o.waitReady(handle.Exited()); err != nil {
 		o.stopServer()
 		return err
 	}
@@ -547,7 +580,7 @@ func (o *Orchestrator) runIdleChecker() {
 }
 
 func main() {
-	orchestrator := &Orchestrator{}
+	orchestrator := &Orchestrator{launcher: realLauncher{}}
 
 	orchestrator.loadConfig()
 	orchestrator.setStatus("", "stopped")
