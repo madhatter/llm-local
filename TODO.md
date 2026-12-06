@@ -19,14 +19,15 @@ should leave the service buildable and running.
 
 ## Phase 1: Move global state into a struct
 
-- [ ] Introduce `type Orchestrator struct` holding `mu`, `currentModel`,
+- [x] Introduce `type Orchestrator struct` holding `mu`, `currentModel`,
       `serverProcess`, `serverExited`, `status`, `models`, `defaultModel`,
       `lastActivity`, `inFlight`
-- [ ] Turn functions into methods: `startServer`, `stopServer`, `waitReady`,
+- [x] Turn functions into methods: `startServer`, `stopServer`, `waitReady`,
       `serverHasExited`, `setStatus`, `resolveModel`, `handler`
-- [ ] Move the idle checker loop into a method, e.g. `(o *Orchestrator) runIdleChecker(ctx)`
-- [ ] `main()` only builds the orchestrator, registers signals and starts HTTP
-- [ ] No behavior change: build, restart, smoke test, commit
+- [x] Move the idle checker loop into a method, e.g. `(o *Orchestrator) runIdleChecker(ctx)`
+- [x] `main()` only builds the orchestrator, registers signals and starts HTTP
+- [x] `go build -race` and `go vet ./...` clean
+- [ ] No behavior change: build, restart, smoke test, commit (pending: desktop PC offline)
 
 ## Phase 2: Make external dependencies injectable
 
