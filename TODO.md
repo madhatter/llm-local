@@ -12,10 +12,13 @@ should leave the service buildable and running.
   - Shutdown handler takes `serverMu` before `stopServer()`
 - [x] `go vet ./...` and `go build -race` without findings
 - [x] Commit
-- [ ] Build, `systemctl --user restart llm-orchestrator`, verify (pending: desktop PC offline):
+- [x] Build, `systemctl --user restart llm-orchestrator`, verify (done on nostromo, 2026-12-06):
   - Model unloads after 15 min idle (`journalctl --user -u llm-orchestrator`, `nvidia-smi`)
   - Switching models stops the previous `llama-server`
   - A generation longer than 15 min is not killed
+    (verified with a temporarily shortened `idleTimeout`: the idle checker
+    skipped a tick while a request was in flight, then stopped the server
+    once `inFlight` dropped back to 0; reverted afterwards)
 
 ## Phase 1: Move global state into a struct
 
@@ -27,7 +30,7 @@ should leave the service buildable and running.
 - [x] Move the idle checker loop into a method, e.g. `(o *Orchestrator) runIdleChecker(ctx)`
 - [x] `main()` only builds the orchestrator, registers signals and starts HTTP
 - [x] `go build -race` and `go vet ./...` clean
-- [ ] No behavior change: build, restart, smoke test, commit (pending: desktop PC offline)
+- [x] No behavior change: build, restart, smoke test, commit (verified on nostromo, 2026-12-06)
 
 ## Phase 2: Make external dependencies injectable
 
