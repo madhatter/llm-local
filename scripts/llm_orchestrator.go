@@ -78,6 +78,7 @@ const sharedPort = 18888
 
 const idleTimeout = 15 * time.Minute
 
+// loadConfig reads models.yaml and an optional OS-specific overlay into o.models.
 func (o *Orchestrator) loadConfig() {
 	// Resolve the binary's absolute location so config paths work no matter
 	// how the process was invoked (relative path, systemd, other CWD).
@@ -123,6 +124,7 @@ func (o *Orchestrator) loadConfig() {
 	}
 }
 
+// mergeServe overlays non-zero fields from overlay onto base.
 func mergeServe(base, overlay serveConfig) serveConfig {
 	if overlay.Host != "" {
 		base.Host = overlay.Host
@@ -181,6 +183,7 @@ func mergeServe(base, overlay serveConfig) serveConfig {
 	return base
 }
 
+// findModelFile returns the first .gguf file found in localDir, expanding a leading ~.
 func findModelFile(localDir string) (string, error) {
 	dir := filepath.Clean(localDir)
 	if strings.HasPrefix(dir, "~") {
@@ -204,6 +207,7 @@ var hasLoadMode = sync.OnceValue(func() bool {
 	return strings.Contains(string(out), "--load-mode")
 })
 
+// buildArgs assembles the llama-server command-line arguments for cfg.
 func buildArgs(cfg modelConfig) []string {
 	modelFile, err := findModelFile(cfg.LocalDir)
 	if err != nil {
@@ -278,7 +282,9 @@ func expandHome(path string) string {
 	return path
 }
 
-// stopServer must be called with serverMu held.
+// stopServer stops the current llama-server process, if any, escalating to
+// SIGKILL if it doesn't exit within 10s, then resets the orchestrator's state
+// to "stopped". Caller must hold o.mu.
 func (o *Orchestrator) stopServer() {
 	if o.handle != nil {
 		log.Printf("Stopping server for '%s'...", o.currentModel)
@@ -296,6 +302,7 @@ func (o *Orchestrator) stopServer() {
 	o.setStatus("", "stopped")
 }
 
+// setStatus atomically publishes the current model and state for /status.
 func (o *Orchestrator) setStatus(model, state string) {
 	o.status.Store(&statusResponse{
 		CurrentModel:  model,
@@ -304,6 +311,7 @@ func (o *Orchestrator) setStatus(model, state string) {
 	})
 }
 
+// serverHasExited reports whether the current handle's process has exited.
 func (o *Orchestrator) serverHasExited() bool {
 	select {
 	case <-o.handle.Exited():
@@ -348,16 +356,19 @@ type realHandle struct {
 	exited <-chan struct{}
 }
 
+// Exited returns a channel that is closed once the process has exited.
 func (h *realHandle) Exited() <-chan struct{} {
 	return h.exited
 }
 
+// Stop asks the process to terminate via SIGTERM.
 func (h *realHandle) Stop() {
 	if h.cmd.Process != nil {
 		h.cmd.Process.Signal(syscall.SIGTERM)
 	}
 }
 
+// Kill forcibly terminates the process via SIGKILL.
 func (h *realHandle) Kill() {
 	if h.cmd.Process != nil {
 		h.cmd.Process.Kill()
@@ -370,6 +381,7 @@ type serverLauncher interface {
 
 type realLauncher struct{}
 
+// Launch starts llama-server for cfg and returns a handle to the running process.
 func (realLauncher) Launch(cfg modelConfig) (serverHandle, error) {
 	args := buildArgs(cfg)
 	cmd := exec.Command("llama-server", args...)
@@ -386,6 +398,8 @@ func (realLauncher) Launch(cfg modelConfig) (serverHandle, error) {
 	return &realHandle{cmd: cmd, exited: exited}, nil
 }
 
+// startServer ensures modelName is the running server, (re)launching it via
+// o.launcher if it isn't already active, and waits until it is ready.
 func (o *Orchestrator) startServer(modelName string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -420,6 +434,7 @@ func (o *Orchestrator) startServer(modelName string) error {
 	return nil
 }
 
+// resolveModel finds a configured model name within path, falling back to the default model.
 func (o *Orchestrator) resolveModel(path string) string {
 	for part := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
 		if _, match := o.models[part]; match {
@@ -429,6 +444,7 @@ func (o *Orchestrator) resolveModel(path string) string {
 	return o.defaultModel
 }
 
+// stripPrefix removes a leading /model/ segment from path, if present.
 func stripPrefix(path, model string) string {
 	idx := strings.Index(path, "/"+model+"/")
 	if idx >= 0 {
@@ -453,6 +469,8 @@ type switchResponse struct {
 	Message      string `json:"message"`
 }
 
+// handler serves /status and /switch/, and otherwise proxies requests to the
+// active llama-server after making sure it is running.
 func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
