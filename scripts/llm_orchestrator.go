@@ -274,14 +274,6 @@ func buildArgs(cfg modelConfig) []string {
 	return args
 }
 
-func expandHome(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, path[2:])
-	}
-	return path
-}
-
 // stopServer stops the current llama-server process, if any, escalating to
 // SIGKILL if it doesn't exit within 10s, then resets the orchestrator's state
 // to "stopped". Caller must hold o.mu.
