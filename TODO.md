@@ -6,27 +6,31 @@ should leave the service buildable and running.
 
 ## Phase 0: Finish and ship the current fix
 
-- [ ] Review the current diff (idle timeout, `inFlight`, locking)
+- [x] Review the current diff (idle timeout, `inFlight`, locking)
   - `stopOnce` removed, `stopServer()` is called with `serverMu` held everywhere
   - `inFlight` is incremented before `startServer()` and decremented via `defer`
   - Shutdown handler takes `serverMu` before `stopServer()`
-- [ ] `go vet ./...` and `go build -race` without findings
-- [ ] Build, `systemctl --user restart llm-orchestrator`, verify:
+- [x] `go vet ./...` and `go build -race` without findings
+- [x] Commit
+- [x] Build, `systemctl --user restart llm-orchestrator`, verify (done on nostromo, 2026-12-06):
   - Model unloads after 15 min idle (`journalctl --user -u llm-orchestrator`, `nvidia-smi`)
   - Switching models stops the previous `llama-server`
   - A generation longer than 15 min is not killed
-- [ ] Commit
+    (verified with a temporarily shortened `idleTimeout`: the idle checker
+    skipped a tick while a request was in flight, then stopped the server
+    once `inFlight` dropped back to 0; reverted afterwards)
 
 ## Phase 1: Move global state into a struct
 
-- [ ] Introduce `type Orchestrator struct` holding `mu`, `currentModel`,
+- [x] Introduce `type Orchestrator struct` holding `mu`, `currentModel`,
       `serverProcess`, `serverExited`, `status`, `models`, `defaultModel`,
       `lastActivity`, `inFlight`
-- [ ] Turn functions into methods: `startServer`, `stopServer`, `waitReady`,
+- [x] Turn functions into methods: `startServer`, `stopServer`, `waitReady`,
       `serverHasExited`, `setStatus`, `resolveModel`, `handler`
-- [ ] Move the idle checker loop into a method, e.g. `(o *Orchestrator) runIdleChecker(ctx)`
-- [ ] `main()` only builds the orchestrator, registers signals and starts HTTP
-- [ ] No behavior change: build, restart, smoke test, commit
+- [x] Move the idle checker loop into a method, e.g. `(o *Orchestrator) runIdleChecker(ctx)`
+- [x] `main()` only builds the orchestrator, registers signals and starts HTTP
+- [x] `go build -race` and `go vet ./...` clean
+- [x] No behavior change: build, restart, smoke test, commit (verified on nostromo, 2026-12-06)
 
 ## Phase 2: Make external dependencies injectable
 

@@ -56,27 +56,29 @@ type rootConfig struct {
 	Models []modelConfig `yaml:"models"`
 }
 
-const sharedPort = 18888
-
-const idleTimeout = 15 * time.Minute
-
-var (
+type Orchestrator struct {
+	mu            sync.Mutex
 	currentModel  string
 	serverProcess *exec.Cmd
 	// Closed when the current llama-server process has exited.
 	serverExited chan struct{}
-	serverMu     sync.Mutex
+
 	// Read by /status without taking serverMu, which is held during model loads.
-	status       atomic.Pointer[statusResponse]
-	models       map[string]modelConfig
-	defaultModel string
+	status atomic.Pointer[statusResponse]
 	// Last time the model was actively used (unix nanoseconds).
 	lastActivity atomic.Int64
 	// Number of in-flight proxied requests; idle stop is skipped while > 0.
 	inFlight atomic.Int64
-)
 
-func loadConfig() {
+	models       map[string]modelConfig
+	defaultModel string
+}
+
+const sharedPort = 18888
+
+const idleTimeout = 15 * time.Minute
+
+func (o *Orchestrator) loadConfig() {
 	// Resolve the binary's absolute location so config paths work no matter
 	// how the process was invoked (relative path, systemd, other CWD).
 	exe, err := os.Executable()
@@ -89,7 +91,7 @@ func loadConfig() {
 	baseFile := filepath.Join(projectDir, "models.yaml")
 	osFile := filepath.Join(projectDir, "config", fmt.Sprintf("%s.yaml", runtime.GOOS))
 
-	models = make(map[string]modelConfig)
+	o.models = make(map[string]modelConfig)
 
 	data, err := os.ReadFile(baseFile)
 	if err != nil {
@@ -102,9 +104,9 @@ func loadConfig() {
 	}
 
 	for _, m := range cfg.Models {
-		models[m.Name] = m
+		o.models[m.Name] = m
 		if m.Default {
-			defaultModel = m.Name
+			o.defaultModel = m.Name
 		}
 	}
 
@@ -112,9 +114,9 @@ func loadConfig() {
 		var overlay rootConfig
 		if err := yaml.Unmarshal(overlayData, &overlay); err == nil {
 			for _, om := range overlay.Models {
-				if bm, ok := models[om.Name]; ok {
+				if bm, ok := o.models[om.Name]; ok {
 					bm.Serve = mergeServe(bm.Serve, om.Serve)
-					models[om.Name] = bm
+					o.models[om.Name] = bm
 				}
 			}
 		}
@@ -277,35 +279,35 @@ func expandHome(path string) string {
 }
 
 // stopServer must be called with serverMu held.
-func stopServer() {
-	if serverProcess != nil && serverProcess.Process != nil {
-		log.Printf("Stopping server for '%s'...", currentModel)
-		serverProcess.Process.Signal(syscall.SIGTERM)
+func (o *Orchestrator) stopServer() {
+	if o.serverProcess != nil && o.serverProcess.Process != nil {
+		log.Printf("Stopping server for '%s'...", o.currentModel)
+		o.serverProcess.Process.Signal(syscall.SIGTERM)
 		select {
-		case <-serverExited:
+		case <-o.serverExited:
 		case <-time.After(10 * time.Second):
-			serverProcess.Process.Kill()
-			<-serverExited
+			o.serverProcess.Process.Kill()
+			<-o.serverExited
 		}
 		log.Println("Server stopped, VRAM freed.")
 	}
-	serverProcess = nil
-	serverExited = nil
-	currentModel = ""
-	setStatus("", "stopped")
+	o.serverProcess = nil
+	o.serverExited = nil
+	o.currentModel = ""
+	o.setStatus("", "stopped")
 }
 
-func setStatus(model, state string) {
-	status.Store(&statusResponse{
+func (o *Orchestrator) setStatus(model, state string) {
+	o.status.Store(&statusResponse{
 		CurrentModel:  model,
 		ServerRunning: state == "ready",
 		State:         state,
 	})
 }
 
-func serverHasExited() bool {
+func (o *Orchestrator) serverHasExited() bool {
 	select {
-	case <-serverExited:
+	case <-o.serverExited:
 		return true
 	default:
 		return false
@@ -313,7 +315,7 @@ func serverHasExited() bool {
 }
 
 // waitReady polls /health until the server is up, fails fast if the process dies.
-func waitReady(exited <-chan struct{}) error {
+func (o *Orchestrator) waitReady(exited <-chan struct{}) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 
@@ -336,17 +338,17 @@ func waitReady(exited <-chan struct{}) error {
 	}
 }
 
-func startServer(modelName string) error {
-	serverMu.Lock()
-	defer serverMu.Unlock()
+func (o *Orchestrator) startServer(modelName string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 
-	if currentModel == modelName && serverProcess != nil && !serverHasExited() {
+	if o.currentModel == modelName && o.serverProcess != nil && !o.serverHasExited() {
 		return nil
 	}
 
-	stopServer()
+	o.stopServer()
 
-	cfg, ok := models[modelName]
+	cfg, ok := o.models[modelName]
 	if !ok {
 		return fmt.Errorf("unknown model: %s", modelName)
 	}
@@ -354,45 +356,44 @@ func startServer(modelName string) error {
 	args := buildArgs(cfg)
 	log.Printf("Starting server for '%s'...", modelName)
 
-	serverProcess = exec.Command("llama-server", args...)
-	serverProcess.Stdout = os.Stdout
-	serverProcess.Stderr = os.Stderr
-	if err := serverProcess.Start(); err != nil {
-		serverProcess = nil
+	o.serverProcess = exec.Command("llama-server", args...)
+	o.serverProcess.Stdout = os.Stdout
+	o.serverProcess.Stderr = os.Stderr
+	if err := o.serverProcess.Start(); err != nil {
+		o.serverProcess = nil
 		return fmt.Errorf("failed to start llama-server: %w", err)
 	}
 
-	cmd := serverProcess
+	cmd := o.serverProcess
 	exited := make(chan struct{})
 	go func() {
 		err := cmd.Wait()
 		log.Printf("llama-server for '%s' exited: %v", modelName, err)
 		// stopServer waits on exited before resetting the status, so this cannot override it.
-		setStatus(modelName, "exited")
+		o.setStatus(modelName, "exited")
 		close(exited)
 	}()
-	serverExited = exited
-	currentModel = modelName
-	setStatus(modelName, "loading")
+	o.serverExited = exited
+	o.currentModel = modelName
+	o.setStatus(modelName, "loading")
 
-	if err := waitReady(exited); err != nil {
-		stopServer()
+	if err := o.waitReady(exited); err != nil {
+		o.stopServer()
 		return err
 	}
 
-	setStatus(modelName, "ready")
+	o.setStatus(modelName, "ready")
 	log.Printf("Server for '%s' ready.", modelName)
 	return nil
 }
 
-func resolveModel(path string) string {
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	for _, part := range parts {
-		if part != "" && models[part] != (modelConfig{}) {
+func (o *Orchestrator) resolveModel(path string) string {
+	for part := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+		if _, match := o.models[part]; match {
 			return part
 		}
 	}
-	return defaultModel
+	return o.defaultModel
 }
 
 func stripPrefix(path, model string) string {
@@ -419,25 +420,25 @@ type switchResponse struct {
 	Message      string `json:"message"`
 }
 
-func handler(w http.ResponseWriter, r *http.Request) {
+func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
 	if path == "/status" && r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(status.Load())
+		json.NewEncoder(w).Encode(o.status.Load())
 		return
 	}
 
 	if strings.HasPrefix(path, "/switch/") && r.Method == http.MethodPost {
 		modelName := strings.TrimPrefix(path, "/switch/")
-		if err := startServer(modelName); err != nil {
+		if err := o.startServer(modelName); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		lastActivity.Store(time.Now().UnixNano())
+		o.lastActivity.Store(time.Now().UnixNano())
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(switchResponse{
-			CurrentModel: currentModel,
+			CurrentModel: o.currentModel,
 			Message:      fmt.Sprintf("Switched to '%s'", modelName),
 		})
 		return
@@ -445,21 +446,21 @@ func handler(w http.ResponseWriter, r *http.Request) {
 
 	// Count before startServer so the idle checker cannot stop the model
 	// between startServer returning and the request being proxied.
-	inFlight.Add(1)
+	o.inFlight.Add(1)
 	defer func() {
-		inFlight.Add(-1)
-		lastActivity.Store(time.Now().UnixNano())
+		o.inFlight.Add(-1)
+		o.lastActivity.Store(time.Now().UnixNano())
 	}()
 
-	modelName := resolveModel(path)
+	modelName := o.resolveModel(path)
 	realPath := stripPrefix(path, modelName)
 
-	if err := startServer(modelName); err != nil {
+	if err := o.startServer(modelName); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	lastActivity.Store(time.Now().UnixNano())
+	o.lastActivity.Store(time.Now().UnixNano())
 
 	// realPath keeps its leading slash when no model prefix was stripped.
 	upstream := fmt.Sprintf("http://127.0.0.1:%d/%s", sharedPort, strings.TrimPrefix(realPath, "/"))
@@ -528,9 +529,28 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// runIdleChecker periodically checks if the server has been idle for too long and stops it if necessary.
+func (o *Orchestrator) runIdleChecker() {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		o.mu.Lock()
+		idle := o.currentModel != "" &&
+			o.inFlight.Load() == 0 &&
+			time.Since(time.Unix(0, o.lastActivity.Load())) > idleTimeout
+		if idle {
+			log.Printf("Idle timeout reached for '%s', stopping server...", o.currentModel)
+			o.stopServer()
+		}
+		o.mu.Unlock()
+	}
+}
+
 func main() {
-	loadConfig()
-	setStatus("", "stopped")
+	orchestrator := &Orchestrator{}
+
+	orchestrator.loadConfig()
+	orchestrator.setStatus("", "stopped")
 
 	log.SetFlags(log.Ltime)
 
@@ -540,39 +560,25 @@ func main() {
 	go func() {
 		<-sigCh
 		log.Println("\nShutting down orchestrator...")
-		serverMu.Lock()
-		stopServer()
+		orchestrator.mu.Lock()
+		orchestrator.stopServer()
 		os.Exit(0)
 	}()
 
 	// Idle timeout: stop the model server after 15 minutes of inactivity.
-	go func() {
-		ticker := time.NewTicker(60 * time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			serverMu.Lock()
-			idle := currentModel != "" &&
-				inFlight.Load() == 0 &&
-				time.Since(time.Unix(0, lastActivity.Load())) > idleTimeout
-			if idle {
-				log.Printf("Idle timeout reached for '%s', stopping server...", currentModel)
-				stopServer()
-			}
-			serverMu.Unlock()
-		}
-	}()
+	go orchestrator.runIdleChecker()
 
 	addr := fmt.Sprintf(":%d", 8082)
 	log.Printf("Orchestrator listening on %s", addr)
 	log.Printf("Available models: %v", func() []string {
-		names := make([]string, 0, len(models))
-		for n := range models {
+		names := make([]string, 0, len(orchestrator.models))
+		for n := range orchestrator.models {
 			names = append(names, n)
 		}
 		return names
 	}())
 
-	if err := http.ListenAndServe(addr, http.HandlerFunc(handler)); err != nil {
+	if err := http.ListenAndServe(addr, http.HandlerFunc(orchestrator.handler)); err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }
