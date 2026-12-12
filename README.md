@@ -35,6 +35,9 @@ Start a specific model:
 Models are defined in `models.yaml` with their HuggingFace source and server parameters.
 The `~/models/` directory is not tracked in git.
 
+Setup notes and measurements for individual models are in `docs/`, e.g.
+`docs/qwen4-35b.md`.
+
 ### OS overlays
 
 `config/linux.yaml` and `config/darwin.yaml` override `serve` settings per OS,
@@ -59,6 +62,10 @@ touching the orchestrator:
     ./scripts/vram_probe.sh <label> <llama-server args...>
 
 Run it without arguments for an example.
+
+For a new model, `scripts/bench/` has scripts to pick `n_cpu_moe`, measure
+speed and draft acceptance at several context depths, and run a coding
+comparison through the orchestrator. See `docs/qwen4-35b.md` for an example.
 
 For gaming, GameMode stops the orchestrator while a game runs
 (`~/.config/gamemode.ini`, games started with `gamemoderun %command%`):
