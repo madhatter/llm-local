@@ -50,16 +50,35 @@ desktop use about 1.5 GB VRAM.
 
     llama-server --model ~/models/qwen4/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
       -ngl 999 --ctx-size 65536 -t 8 --parallel 1 \
-      --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5 --repeat-penalty 1.0 \
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 1.5 --repeat-penalty 1.0 \
       --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on --jinja \
       --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --n-cpu-moe 20 \
-      --spec-type draft-mtp --spec-draft-n-max 2 --reasoning off
+      --spec-type draft-mtp --spec-draft-n-max 2
 
-Sampling is the non-thinking coding preset from the model card.
+Thinking is on (template default, effort `high`). temp/top_p/top_k are the
+defaults from the official `generation_config.json`. `presence_penalty 1.5`
+is not in there; it is taken from the Qwen3.5/3.6 general preset to
+discourage loops.
+
+### Why thinking is on
+
+The first setup used `reasoning: off` with the non-thinking preset
+(temp 0.7, top_p 0.8). In an opencode docs-research run
+(`scripts/bench/opencode_docs_research.md`) the model then got stuck in
+tool-call loops: ~45 near-identical `curl | jq | grep -B <n>` calls, four
+compactions, ~11 min and a partly wrong answer. opencode's doom_loop guard
+did not fire because the calls differed in one number. With thinking on
+and nothing else changed (MTP, lazy mode), the loops were gone, all
+answers were correct, and the run took about half the time of an earlier
+thinking run without MTP (9:14 min).
+
+For short coding tasks, thinking can still be turned off per request with
+`chat_template_kwargs: {"enable_thinking": false}`.
 
 ## Measurements
 
-All with the desktop running and reasoning off.
+All with the desktop running. Everything except the last MTP table was
+measured with reasoning off and the non-thinking preset.
 
 ### `--n-cpu-moe` at 64k context (llama-bench, no MTP, single run)
 
@@ -99,6 +118,17 @@ The acceptance rates are optimistic: the task (a unit test for code in the
 prompt) is very predictable. n-max 2 was kept over 3 since 3 wastes more
 drafts and will likely lose on less predictable code.
 
+### MTP with thinking (final configuration, ncmoe 20, n-max 2)
+
+| 8k | 32k | 63k | accepted drafts | idle VRAM |
+|---|---|---|---|---|
+| 82.0 t/s | 76.0 t/s | 74.3 t/s | 63-69 % | 14,969 MiB |
+
+Sampling at temp 1.0 is less predictable, so fewer drafts are accepted;
+MTP still gains ~10-15 % over no MTP. n-max 1 may do as well at this
+acceptance rate (not tested). 64k is 63k here: a full 65,536-token prompt
+plus template and output does not fit the context.
+
 RAM: "used" stayed unchanged; expert weights and the engram live in the
 page cache via mmap.
 
@@ -137,7 +167,8 @@ The numbers above were measured with early versions of the scripts in
 
 ## Open questions
 
-- Comparison with thinking enabled (how `qwen38-27b` is used day to day).
-- MTP acceptance in real opencode sessions.
+- Coding comparison with qwen38-27b with thinking enabled on both.
+- MTP acceptance in real opencode sessions; n-max 1 vs 2 with thinking.
+- VRAM headroom dropped to ~1.3 GB; re-run `sweep_vram.sh` if OOMs appear.
 - Not tested: `--moe-cache-mib`, larger `--ubatch-size` for faster prompt
   processing, `--load-mode none`, `UD-Q4_K_XL`.
