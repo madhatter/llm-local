@@ -11,9 +11,8 @@
       "models": {
         "qwen35-9b-q4": {
           "name": "Qwen 3.5 9B Q4_K_M",
-          "tools": true,
-          "context_length": 32768,
-          "max_tokens": 8192
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 8192 }
         }
       }
     },
@@ -27,9 +26,8 @@
       "models": {
         "qwen3-coder-30b-q3": {
           "name": "Qwen3 Coder 30B Q3",
-          "tools": true,
-          "context_length": 58000,
-          "max_tokens": 8192
+          "tool_call": true,
+          "limit": { "context": 58000, "output": 8192 }
         }
       }
     },
@@ -43,9 +41,8 @@
       "models": {
         "gemma4-26b-q4": {
           "name": "Gemma 4 26B Q4",
-          "tools": true,
-          "context_length": 58000,
-          "max_tokens": 8192
+          "tool_call": true,
+          "limit": { "context": 58000, "output": 8192 }
         }
       }
     },
@@ -59,9 +56,8 @@
       "models": {
         "qwen38-27b-ud-q3": {
           "name": "Qwen 3.8 27B UD-Q3_K_XL",
-          "tools": true,
-          "context_length": 94864,
-          "max_tokens": 8192
+          "tool_call": true,
+          "limit": { "context": 94864, "output": 8192 }
         }
       }
     },
@@ -75,9 +71,23 @@
       "models": {
         "qwen36-35b-q4": {
           "name": "Qwen 3.6 35B-A3B UD-Q4_K_XL",
-          "tools": true,
-          "context_length": 58000,
-          "max_tokens": 8192
+          "tool_call": true,
+          "limit": { "context": 58000, "output": 8192 }
+        }
+      }
+    },
+    "llama-qwen4-35b": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local llama.cpp (Orchestrator)",
+      "options": {
+        "baseURL": "http://192.168.0.100:8082/qwen4-35b/v1",
+        "apiKey": "not-needed"
+      },
+      "models": {
+        "qwen4-35b-iq4": {
+          "name": "Qwen 4 35B-A3B UD-IQ4_XS",
+          "tool_call": true,
+          "limit": { "context": 58000, "output": 8192 }
         }
       }
     }
@@ -85,8 +95,6 @@
   "model": "llama-qwen36-35b/qwen36-35b-q4",
   "compaction": { "auto": true, "prune": true, "tail_turns": 4, "reserved": 10000 },
   "tool_output": { "max_lines": 150, "max_bytes": 6144 },
-  "formatter": true,
-  "lsp": true,
   "mcp": {
     "searxng": {
       "type": "local",

@@ -1,0 +1,143 @@
+# Qwen4-35B-A3B
+
+Notes from setting up and evaluating Qwen4-35B-A3B (released 2026-12-04,
+Apache 2.0) on nostromo, 2026-12-07/08. Goal: a faster coding model than
+`qwen38-27b` that fits next to the desktop.
+
+Hardware: Ryzen 7 5800X, 32 GB DDR4-3200, RTX 5070 Ti 16 GB. X and the
+desktop use about 1.5 GB VRAM.
+
+## Model
+
+- MoE: 35B total, ~3B active per token, 256 experts, hybrid linear and
+  sparse attention, 1M context, vision input (not used here).
+- Engram: per-layer n-gram embedding table (`per_layer_token_embd`,
+  20.5B values). In every Unsloth quant it is the second GGUF shard
+  (`-00002-of-00002.gguf`, IQ4_NL, 11.5 GB). llama.cpp loads it
+  automatically from the split; `--ple <file>` swaps in a table of another
+  precision (see `engram/README.md` in the HF repo).
+- MTP: built-in multi-token-prediction head (`blk.*.nextn.*` tensors),
+  used for speculative decoding without a separate draft model.
+- Reasoning levels: `xhigh`, `high` (default), `low`, `off`.
+
+## Requirements
+
+- llama.cpp with ggml-org/llama.cpp#33626 (merged 2026-12-03). Tested with
+  build 13079 (`b8d5e84`) from the AUR package `llama.cpp-cuda-git`. The
+  previous `llama.cpp-cuda` (b10733) cannot load the model.
+- Quant: `UD-IQ4_XS` from `unsloth/Qwen4-35B-A3B-GGUF`, 32 GB on disk
+  (20.5 GB weights + 11.5 GB engram).
+- Orchestrator / `serve.sh` options added for this model: `min_p`,
+  `presence_penalty`, `override_tensor`, `lazy_mode`, `spec_type`,
+  `spec_draft_n_max`, `reasoning`.
+- `serve.sh` sorts the `.gguf` files so split models start from shard 1.
+
+## Pitfalls
+
+- `reasoning_effort: off` (via `--chat-template-kwargs` or
+  `--reasoning-effort`) makes every request fail with a Jinja exception
+  (`Conflicting thinking settings: enable_thinking=true with
+  reasoning_effort=off`). Use `reasoning: off` (`--reasoning off`) or
+  per request `chat_template_kwargs: {"enable_thinking": false}`.
+  `reasoning_effort: low/high` works.
+- `--lazy-mode on` needs mmap (`mmap: true`), otherwise the engram is
+  loaded into RAM. llama.cpp warns that CPU overrides with mmap may be
+  slower; `--load-mode none` was not tested for that reason.
+- `min_p` must be set explicitly to 0.0 (llama.cpp default is 0.05), and
+  `repeat_penalty` to 1.0, since `buildArgs` always passes it.
+
+## Final configuration
+
+    llama-server --model ~/models/qwen4/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+      -ngl 999 --ctx-size 65536 -t 8 --parallel 1 \
+      --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5 --repeat-penalty 1.0 \
+      --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on --jinja \
+      --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --n-cpu-moe 20 \
+      --spec-type draft-mtp --spec-draft-n-max 2 --reasoning off
+
+Sampling is the non-thinking coding preset from the model card.
+
+## Measurements
+
+All with the desktop running and reasoning off.
+
+### `--n-cpu-moe` at 64k context (llama-bench, no MTP, single run)
+
+| n_cpu_moe | peak VRAM | free | pp512 | tg64 |
+|---|---|---|---|---|
+| 22 | 12,865 MiB | 3.4 GB | 797 t/s | 64.5 t/s |
+| 18 | 14,601 MiB | 1.7 GB | 1,080 t/s | 70.4 t/s |
+| 17 | 15,017 MiB | 1.3 GB | 1,069 t/s | 72.6 t/s |
+| 16 | 15,431 MiB | 0.9 GB | 1,194 t/s | 75.1 t/s |
+| 15 | 15,862 MiB | 0.4 GB | 1,164 t/s | 74.7 t/s |
+| 12 | OOM (KV cache) | | | |
+
+The MTP head needs about 1 GB extra, so with MTP 20 is the value that
+keeps 1-2 GB free.
+
+### Without MTP (llama-bench, n_cpu_moe 18, 3 runs)
+
+| depth | pp512 | tg128 |
+|---|---|---|
+| 8k | 1,179 ± 29 t/s | 76.3 ± 0.7 t/s |
+| 32k | 1,128 ± 17 t/s | 74.8 ± 0.3 t/s |
+| 64k | 1,085 ± 8 t/s | 72.5 ± 0.1 t/s |
+
+### MTP (llama-server, Go code prompt, 384 tokens, mean of 2 runs)
+
+| setup | 8k | 32k | 64k | accepted drafts | peak VRAM |
+|---|---|---|---|---|---|
+| no MTP, ncmoe 18 | 71.3 t/s | 70.4 t/s | 68.0 t/s | - | 14,439 MiB |
+| n-max 1, ncmoe 18 | 86.9 t/s | 86.9 t/s | 83.8 t/s | 92-96 % | 15,453 MiB |
+| n-max 2, ncmoe 18 | 100.8 t/s | 99.2 t/s | 95.1 t/s | 84-92 % | 15,483 MiB |
+| n-max 2, ncmoe 20 | 93.6 t/s | 94.3 t/s | 91.5 t/s | 85-90 % | 14,623 MiB |
+| n-max 3, ncmoe 20 | 100.0 t/s | 97.9 t/s | 96.0 t/s | 82-85 % | 14,703 MiB |
+
+Prompt processing in the server (whole prompt from 0): ~840 t/s with
+ncmoe 18, ~765 t/s with ncmoe 20, i.e. ~85 s until the first token at 64k.
+The acceptance rates are optimistic: the task (a unit test for code in the
+prompt) is very predictable. n-max 2 was kept over 3 since 3 wastes more
+drafts and will likely lose on less predictable code.
+
+RAM: "used" stayed unchanged; expert weights and the engram live in the
+page cache via mmap.
+
+### Coding comparison with qwen38-27b
+
+Three tasks on `scripts/llm_orchestrator.go`, both models without thinking,
+one run each, generated code checked with `go vet` and `go test -race`:
+`qwen38-27b` ran with `-c 32768` instead of its `models.yaml` value of
+102400, which does not fit next to the desktop (CUDA OOM on the KV cache).
+
+| task | Qwen4-35B-A3B | Qwen3.8-27B |
+|---|---|---|
+| serverLauncher interface + fake + tests | complete, 7 tests pass after a one-line type fix | no fake, no tests; same type error |
+| buildArgs table tests | 16/16 pass | 4 failures (assumed no `--load-mode`) |
+| findModelFile picks shard 1, HTTP 500 instead of exit | 10/10 after adding two missing imports | 3/3 pass, fewer tests |
+| generation speed | ~96 t/s | ~49 t/s |
+| prompt processing | ~750 t/s | ~2,020 t/s |
+
+Both models fell back to a later shard when shard 1 is missing in the
+third task, which the task ruled out.
+
+Tool calling through the orchestrator works (3/3 well-formed `tool_calls`).
+
+## Reproducing
+
+The numbers above were measured with early versions of the scripts in
+`scripts/bench/`; rerunning them gave the same results within a few percent.
+
+    # pick n_cpu_moe (stop the orchestrator first)
+    scripts/bench/sweep_vram.sh ~/models/qwen4/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+        22 20 18 16 -- -ctk q8_0 -ctv q8_0 -lm mmap -lzm on -ot per_layer_token_embd=CPU
+    # speed and MTP acceptance at 8k/32k/64k through the orchestrator
+    scripts/bench/bench_server.py http://127.0.0.1:8082/qwen4-35b
+    # coding comparison (models must fit with their models.yaml settings)
+    scripts/bench/compare_coding.py qwen4-35b qwen38-27b
+
+## Open questions
+
+- Comparison with thinking enabled (how `qwen38-27b` is used day to day).
+- MTP acceptance in real opencode sessions.
+- Not tested: `--moe-cache-mib`, larger `--ubatch-size` for faster prompt
+  processing, `--load-mode none`, `UD-Q4_K_XL`.

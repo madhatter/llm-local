@@ -22,25 +22,32 @@ import (
 )
 
 type serveConfig struct {
-	Host            string  `yaml:"host"`
-	Port            int     `yaml:"port"`
-	NGPULayers      int     `yaml:"n_gpu_layers"`
-	CtxSize         int     `yaml:"ctx_size"`
-	Threads         int     `yaml:"threads"`
-	Temp            float64 `yaml:"temp"`
-	TopP            float64 `yaml:"top_p"`
-	TopK            *int    `yaml:"top_k"`
-	RepeatPenalty   float64 `yaml:"repeat_penalty"`
-	CacheTypeK      string  `yaml:"cache_type_k"`
-	CacheTypeV      string  `yaml:"cache_type_v"`
-	FlashAttn       bool    `yaml:"flash_attn"`
-	Jinja           bool    `yaml:"jinja"`
-	BatchSize       *int    `yaml:"batch_size"`
-	UBatchSize      *int    `yaml:"ubatch_size"`
-	ContBatching    bool    `yaml:"cont_batching"`
-	Mmap            *bool   `yaml:"mmap"`
-	NCPUMoe         *int    `yaml:"n_cpu_moe"`
-	ReasoningEffort string  `yaml:"reasoning_effort"`
+	Host            string   `yaml:"host"`
+	Port            int      `yaml:"port"`
+	NGPULayers      int      `yaml:"n_gpu_layers"`
+	CtxSize         int      `yaml:"ctx_size"`
+	Threads         int      `yaml:"threads"`
+	Temp            float64  `yaml:"temp"`
+	TopP            float64  `yaml:"top_p"`
+	TopK            *int     `yaml:"top_k"`
+	RepeatPenalty   float64  `yaml:"repeat_penalty"`
+	CacheTypeK      string   `yaml:"cache_type_k"`
+	CacheTypeV      string   `yaml:"cache_type_v"`
+	FlashAttn       bool     `yaml:"flash_attn"`
+	Jinja           bool     `yaml:"jinja"`
+	BatchSize       *int     `yaml:"batch_size"`
+	UBatchSize      *int     `yaml:"ubatch_size"`
+	ContBatching    bool     `yaml:"cont_batching"`
+	Mmap            *bool    `yaml:"mmap"`
+	NCPUMoe         *int     `yaml:"n_cpu_moe"`
+	ReasoningEffort string   `yaml:"reasoning_effort"`
+	MinP            *float64 `yaml:"min_p"`
+	PresencePenalty *float64 `yaml:"presence_penalty"`
+	OverrideTensor  []string `yaml:"override_tensor"`
+	LazyMode        string   `yaml:"lazy_mode"`
+	SpecType        string   `yaml:"spec_type"`
+	SpecDraftNMax   *int     `yaml:"spec_draft_n_max"`
+	Reasoning       string   `yaml:"reasoning"`
 }
 
 type modelConfig struct {
@@ -178,6 +185,27 @@ func mergeServe(base, overlay serveConfig) serveConfig {
 	if overlay.ReasoningEffort != "" {
 		base.ReasoningEffort = overlay.ReasoningEffort
 	}
+	if overlay.MinP != nil {
+		base.MinP = overlay.MinP
+	}
+	if overlay.PresencePenalty != nil {
+		base.PresencePenalty = overlay.PresencePenalty
+	}
+	if len(overlay.OverrideTensor) > 0 {
+		base.OverrideTensor = overlay.OverrideTensor
+	}
+	if overlay.LazyMode != "" {
+		base.LazyMode = overlay.LazyMode
+	}
+	if overlay.SpecType != "" {
+		base.SpecType = overlay.SpecType
+	}
+	if overlay.SpecDraftNMax != nil {
+		base.SpecDraftNMax = overlay.SpecDraftNMax
+	}
+	if overlay.Reasoning != "" {
+		base.Reasoning = overlay.Reasoning
+	}
 	return base
 }
 
@@ -265,6 +293,27 @@ func buildArgs(cfg modelConfig) []string {
 	}
 	if s.ReasoningEffort != "" {
 		args = append(args, "--chat-template-kwargs", fmt.Sprintf(`{"reasoning_effort":"%s"}`, s.ReasoningEffort))
+	}
+	if s.MinP != nil {
+		args = append(args, "--min-p", fmt.Sprintf("%.2f", *s.MinP))
+	}
+	if s.PresencePenalty != nil {
+		args = append(args, "--presence-penalty", fmt.Sprintf("%.2f", *s.PresencePenalty))
+	}
+	for _, ot := range s.OverrideTensor {
+		args = append(args, "-ot", ot)
+	}
+	if s.LazyMode != "" {
+		args = append(args, "--lazy-mode", s.LazyMode)
+	}
+	if s.SpecType != "" {
+		args = append(args, "--spec-type", s.SpecType)
+	}
+	if s.SpecDraftNMax != nil {
+		args = append(args, "--spec-draft-n-max", fmt.Sprintf("%d", *s.SpecDraftNMax))
+	}
+	if s.Reasoning != "" {
+		args = append(args, "--reasoning", s.Reasoning)
 	}
 
 	return args

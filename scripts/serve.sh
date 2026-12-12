@@ -48,7 +48,8 @@ get() {
 # Find model file
 local_dir=$(yq -r ".models[] | select(.name == \"$name\") | .local_dir" "$MERGED_CONFIG")
 local_dir="${local_dir/#\~/$HOME}"
-model_file=$(find "$local_dir" -name "*.gguf" | head -1)
+# sort so split models resolve to the first shard (-00001-of-N)
+model_file=$(find "$local_dir" -name "*.gguf" | sort | head -1)
 
 if [[ -z "$model_file" ]]; then
     echo "No .gguf file found in $local_dir – run download.sh first"
@@ -110,6 +111,28 @@ n_cpu_moe=$(get n_cpu_moe)
 
 reasoning_effort=$(get reasoning_effort)
 [[ "$reasoning_effort" != "null" ]] && args+=(--chat-template-kwargs "{\"reasoning_effort\":\"$reasoning_effort\"}")
+
+min_p=$(get min_p)
+[[ "$min_p" != "null" ]] && args+=(--min-p "$min_p")
+
+presence_penalty=$(get presence_penalty)
+[[ "$presence_penalty" != "null" ]] && args+=(--presence-penalty "$presence_penalty")
+
+while IFS= read -r ot; do
+    [[ -n "$ot" ]] && args+=(-ot "$ot")
+done < <(yq -r ".models[] | select(.name == \"$name\") | .serve.override_tensor[]?" "$MERGED_CONFIG")
+
+lazy_mode=$(get lazy_mode)
+[[ "$lazy_mode" != "null" ]] && args+=(--lazy-mode "$lazy_mode")
+
+spec_type=$(get spec_type)
+[[ "$spec_type" != "null" ]] && args+=(--spec-type "$spec_type")
+
+spec_draft_n_max=$(get spec_draft_n_max)
+[[ "$spec_draft_n_max" != "null" ]] && args+=(--spec-draft-n-max "$spec_draft_n_max")
+
+reasoning=$(get reasoning)
+[[ "$reasoning" != "null" ]] && args+=(--reasoning "$reasoning")
 
 # if ngl is 0, we want to disable GPU usage
 gpu_layers=$(get n_gpu_layers)
