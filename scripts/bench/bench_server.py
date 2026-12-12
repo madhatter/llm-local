@@ -21,6 +21,11 @@ REPO = pathlib.Path(os.environ.get("LLM_LOCAL_REPO", pathlib.Path(__file__).reso
 TASK = "Write a table-driven Go unit test for the function stripPrefix from llm_orchestrator.go. Code only."
 
 
+def get(base_url: str, path: str) -> dict:
+    with urllib.request.urlopen(base_url.rstrip("/") + path, timeout=60) as resp:
+        return json.load(resp)
+
+
 def post(base_url: str, path: str, body: dict) -> dict:
     req = urllib.request.Request(
         base_url.rstrip("/") + path,
@@ -59,8 +64,14 @@ def main() -> None:
     args = ap.parse_args()
 
     tokens = post(args.url, "/tokenize", {"content": source_text()})["tokens"]
+    n_ctx = get(args.url, "/props")["default_generation_settings"]["n_ctx"]
+    # leave room for the chat template and the generated tokens
+    max_depth = n_ctx - args.n_predict - 256
     print(f"{'depth':>7} {'prompt_n':>8} {'pp t/s':>8} {'tg t/s':>8} {'accepted':>12}")
     for depth in (parse_depth(d) for d in args.depths.split(",")):
+        if depth > max_depth:
+            print(f"{depth:>7} capped to {max_depth} to fit the context ({n_ctx})")
+            depth = max_depth
         if depth > len(tokens):
             print(f"{depth:>7} skipped: source has only {len(tokens)} tokens")
             continue
