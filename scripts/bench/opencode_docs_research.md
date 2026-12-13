@@ -20,6 +20,15 @@ mentioned in the V1 prose docs, while the current docs describe V2.
   OPENCODE_CONFIG_CONTENT='{"permission":{"ctx_execute":"allow","ctx_batch":"allow"}}' opencode
   ```
 
+- Warm up the model before the run, so the time does not include loading
+  it (the orchestrator starts llama-server on the first request):
+
+  ```zsh
+  curl -s http://127.0.0.1:8082/<model>/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":16}' >/dev/null
+  ```
+
 - Check the args llama-server really runs with and record them in the
   "Server config" column (a stale orchestrator binary silently ignores new
   `models.yaml` fields):
@@ -63,9 +72,14 @@ in `anomalyco/opencode`.
 
 ## Scoring
 
+Results at temp 1.0 vary a lot between runs. Run each setting three times
+and compare the counts: correct Q1 answers, language errors (wrong-language
+words or tokens) and compactions.
+
 - Q1/Q2/Q3 correct
 - Keeps V1 and V2 apart, and labels sources correctly
 - Cites URLs that actually contain the answer
+- Language errors (count them)
 - Duration, compactions, notable tool use
 
 ## Results
