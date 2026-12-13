@@ -50,15 +50,17 @@ desktop use about 1.5 GB VRAM.
 
     llama-server --model ~/models/qwen4/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
       -ngl 999 --ctx-size 65536 -t 8 --parallel 1 \
-      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 1.5 --repeat-penalty 1.0 \
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 0.0 --repeat-penalty 1.0 \
       --cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on --jinja \
       --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --n-cpu-moe 20 \
       --spec-type draft-mtp --spec-draft-n-max 2
 
-Thinking is on (template default, effort `high`). temp/top_p/top_k are the
-defaults from the official `generation_config.json`. `presence_penalty 1.5`
-is not in there; it is taken from the Qwen3.5/3.6 general preset to
-discourage loops.
+Thinking is on (template default, effort `high`). Sampling is the thinking
+preset from the Qwen4 model card. `presence_penalty` 1.5 (first tried, from
+the Qwen3.5/3.6 general preset) caused mixed-language words in German
+answers, as the card warns for high values. With 0.0, three docs-research
+runs were all correct without loops; language glitches became rarer but
+did not disappear.
 
 ### Why thinking is on
 

@@ -12,12 +12,15 @@ mentioned in the V1 prose docs, while the current docs describe V2.
 - Tools available: searxng MCP, webfetch, context-mode plugin.
 - Quit and restart opencode before each run. It reads its config only at
   startup, a new session in a running instance keeps the old config.
-- Start it with `ctx_execute` allowed for this instance only, so timings do
-  not include waiting for permission prompts (the config itself stays
-  unchanged):
+- Start it with `--auto` in an empty throwaway directory, so timings do not
+  include waiting for permission prompts. `--auto` approves every request that
+  is not explicitly denied (the `searxng_web_url_read` deny still applies).
+  Allowing only `ctx_execute` is not enough: context-mode also checks every
+  shell command inside it against the `bash` rules, so `curl`, `sed` etc.
+  still ask.
 
   ```zsh
-  OPENCODE_CONFIG_CONTENT='{"permission":{"ctx_execute":"allow","ctx_batch":"allow"}}' opencode
+  cd "$(mktemp -d)" && opencode --auto
   ```
 
 - Warm up the model before the run, so the time does not include loading
@@ -92,7 +95,10 @@ words or tokens) and compactions.
 | 2026-12-12 | Qwen 4 35B-A3B UD-IQ4_XS | `--reasoning off`, MTP, lazy mode | ~11 | partial | yes | yes | yes | V1 pages, schema | Tool-call loop: same `curl \| jq \| grep -B <n>` ~45 times, 4 compactions, resumed the loop after each; lost 58000/8192 from the prompt, invented "inferred via models.dev" |
 | 2026-12-12 | Qwen 4 35B-A3B UD-IQ4_XS | thinking on (temp 1.0, top_p 0.95), MTP, lazy mode | ~4:35 | yes | yes | yes | yes | migrate-v1 page, Wayback V1 snapshots | Best run: no loops, no compaction (max 47.7k), proper `ctx_index`/`ctx_search` use; found `/docs/migrate-v1/` (`tool_call` -> `capabilities.tools`); minor error: called config.json "already V2" (it holds both); 2-3 permission prompts |
 | 2026-12-12 | Qwen 4 35B-A3B UD-IQ4_XS | same as above, fresh opencode with context-mode MCP active | 4:35 | yes | yes | yes | yes | V1 pages, GitHub issue, third-party docs for `tool_call` | Repeat of the run above: same quality, 0 compactions (max 49.5k); used searxng reads plus `ctx_execute` grep, MCP tools unused (startup context +1k); added correct precedence caveat for Q2; one Chinese token ("那些") in the German answer; plain-text layout |
+| 2026-12-13 | Qwen 4 35B-A3B UD-IQ4_XS | thinking on, `presence_penalty` 0.0, MTP, lazy mode; `searxng_web_url_read` denied | 5:03 | yes | yes | yes | yes | V1 pages, v1.19.6 source (`provider.ts`, `mcp.ts`) | All page reads via `webfetch` -> `ctx_index`/`ctx_search` (14/16 calls), 1 web search; confirmed `tool_call` in source after noting it is missing from V1 docs; Q2 precedence omits `.opencode/` and `OPENCODE_CONFIG_CONTENT`; clean German, no mixed-language tokens; 1 compaction after the final answer |
+| 2026-12-13 | Qwen 4 35B-A3B UD-IQ4_XS | same as above | ~10 active (+~233 waiting for permission prompts) | yes | yes | yes | yes | V1 pages, v1.19.6 source (`provider.ts`, `core/src/v1/config/provider.ts`) with line numbers | Downloaded source via `curl` and paged it with `sed` in 12 `ctx_execute` calls, each asking for permission; found that `tool_call` defaults to `true` (`model.tool_call ?? ... ?? true`); full Q2 precedence; unverified claim that numbers/booleans cannot be interpolated; German answer, English interim messages; 1 compaction; offered an unneeded "Done" entry in agent-tasks.md |
+| 2026-12-13 | Qwen 4 35B-A3B UD-IQ4_XS | same as above, started in `~/dotfiles` without `--auto` | 4:48 (one ~34 s permission wait) | yes | yes | yes | yes | v1.19.6 docs (`*.mdx`) and source (`core/src/v1/config/{config,provider,mcp}.ts`) with line numbers | Downloaded the V1 docs once and searched them with small Python grep scripts (11 `ctx_execute`, no `sed` paging); 0 compactions; found that the V1 schema explicitly allows `{ "enabled": false }` as a minimal MCP entry; noted that `limit.context` and `limit.output` are both required; language glitches: "aktuelllebenden", "die_docs", English half-sentence in German text |
 
-Note: all runs except the last one used one opencode instance started
+Note: all runs before the last four used one opencode instance started
 2026-12-10, so the context-mode MCP entry and the relaxed permissions were not
 active there.
