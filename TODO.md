@@ -84,6 +84,8 @@ llm-local/
 
 - [ ] Move `go.mod` / `go.sum` from `scripts/` to the repo root, rename module
       (currently `llm_orchestrator`)
+- [ ] Replace `gopkg.in/yaml.v3` (archived 2025-04-01, unmaintained) with the
+      maintained drop-in `go.yaml.in/yaml/v3` (only the import path changes)
 - [ ] Config path: `loadConfig()` currently derives `models.yaml` from the
       binary location (`<binary dir>/../models.yaml`). Moving the binary breaks
       this. Replace with a `-config` flag (default: repo `models.yaml`) or an
