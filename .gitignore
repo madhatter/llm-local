@@ -3,3 +3,6 @@
 
 # Buildfiles
 scripts/llm_orchestrator
+
+# Python
+__pycache__/

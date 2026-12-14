@@ -132,9 +132,8 @@ drafts and will likely lose on less predictable code.
 | 82.0 t/s | 76.0 t/s | 74.3 t/s | 63-69 % | 14,969 MiB |
 
 Sampling at temp 1.0 is less predictable, so fewer drafts are accepted;
-MTP still gains ~10-15 % over no MTP. n-max 1 may do as well at this
-acceptance rate (not tested). 64k is 63k here: a full 65,536-token prompt
-plus template and output does not fit the context.
+MTP still gains ~10-15 % over no MTP. 64k is 63k here: a full
+65,536-token prompt plus template and output does not fit the context.
 
 ### UD-Q4_K_XL (entry `qwen4-35b-q4kxl`)
 
@@ -160,14 +159,27 @@ llama-server with MTP n-max 2, thinking and the final sampling:
 | Q4_K_XL, ncmoe 26 | 69.2 t/s | 67.0 t/s | 66.6 t/s | ~530 t/s | 70-74 % | 15,318 MiB |
 | Q4_K_XL, ncmoe 28 | 64.9 t/s | 61.9 t/s | 61.7 t/s | ~500 t/s | 65-72 % | 14,190 MiB |
 
+n-max 1 vs 2 with thinking (2026-12-14, 8k/32k/64k; the Q4_K_XL n-max 2
+row is the run above):
+
+| setup | n-max 1 | n-max 2 |
+|---|---|---|
+| IQ4_XS, ncmoe 20 | 75.6 / 80.1 / 78.2 t/s, 78-81 % | 83.2 / 87.5 / 80.8 t/s, 66-72 % |
+| Q4_K_XL, ncmoe 26 | 64.9 / 64.0 / 61.2 t/s, 78-82 % | 69.2 / 67.0 / 66.6 t/s, 70-74 % |
+
+n-max 1 accepts more drafts but gains less per step; n-max 2 stays.
+Peak VRAM reached 15.75-15.85 GB (desktop ~2.4 GB idle), leaving only
+~0.5 GB; raise `n_cpu_moe` by one if loading runs out of memory.
+
 At the same VRAM headroom, Q4_K_XL is ~15-20 % slower in generation and
 ~30 % slower in prompt processing. In the docs-research benchmark it seemed
 slightly more careful, but both are close; the research path the model
 takes matters more than the quant. Both entries are kept for now.
 
-`hf download` keeps the repo's quant subfolders, so these models were
-downloaded with `--local-dir ~/models/qwen4`. `scripts/download.sh` would
-nest them (`UD-Q4_K_XL/UD-Q4_K_XL/`) and should not be used for them.
+`hf download` keeps the repo's quant subfolders, so both entries set
+`download_dir: ~/models/qwen4` for `scripts/download.sh`. A dry run
+(`hf download ... --dry-run`) finds all files present for both entries,
+including the hardlinked shard 2, so nothing is downloaded again.
 
 RAM: "used" stayed unchanged; expert weights and the engram live in the
 page cache via mmap.
@@ -208,7 +220,7 @@ The numbers above were measured with early versions of the scripts in
 ## Open questions
 
 - Coding comparison with qwen38-27b with thinking enabled on both.
-- MTP acceptance in real opencode sessions; n-max 1 vs 2 with thinking.
-- VRAM headroom dropped to ~1.3 GB; re-run `sweep_vram.sh` if OOMs appear.
+- MTP acceptance in real opencode sessions.
+- VRAM headroom dropped to ~0.5 GB; re-run `sweep_vram.sh` if OOMs appear.
 - Not tested: `--moe-cache-mib`, larger `--ubatch-size` for faster prompt
-  processing, `--load-mode none`, `UD-Q4_K_XL`.
+  processing, `--load-mode none`.

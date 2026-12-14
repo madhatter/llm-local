@@ -6,14 +6,16 @@ YAML="$SCRIPT_DIR/../models.yaml"
 
 download_model() {
     local name="$1"
-    local repo include local_dir
+    local repo include download_dir
     repo=$(yq -r ".models[] | select(.name == \"$name\") | .repo" "$YAML")
     include=$(yq -r ".models[] | select(.name == \"$name\") | .include" "$YAML")
-    local_dir=$(yq -r ".models[] | select(.name == \"$name\") | .local_dir" "$YAML")
-    local_dir="${local_dir/#\~/$HOME}"
+    # download_dir is for repos that keep quants in subfolders: hf recreates
+    # the subfolder below it, so it is the parent of local_dir
+    download_dir=$(yq -r ".models[] | select(.name == \"$name\") | .download_dir // .local_dir" "$YAML")
+    download_dir="${download_dir/#\~/$HOME}"
 
     echo "Downloading $name from $repo ..."
-    hf download "$repo" --include "$include" --local-dir "$local_dir"
+    hf download "$repo" --include "$include" --local-dir "$download_dir"
 }
 
 if [[ $# -gt 0 ]]; then
