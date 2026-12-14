@@ -45,6 +45,11 @@ desktop use about 1.5 GB VRAM.
   slower; `--load-mode none` was not tested for that reason.
 - `min_p` must be set explicitly to 0.0 (llama.cpp default is 0.05), and
   `repeat_penalty` to 1.0, since `buildArgs` always passes it.
+- German answers contain invented words and mixed-language fragments
+  (e.g. "aktuelllebenden", "repeatet", single Chinese tokens), with both
+  IQ4_XS and Q4_K_XL and also with `presence_penalty` 0.0. Thinking and
+  interim messages are English anyway, so opencode is set to answer in
+  English (`~/.config/opencode/AGENTS.md`).
 
 ## Final configuration
 
@@ -130,6 +135,39 @@ Sampling at temp 1.0 is less predictable, so fewer drafts are accepted;
 MTP still gains ~10-15 % over no MTP. n-max 1 may do as well at this
 acceptance rate (not tested). 64k is 63k here: a full 65,536-token prompt
 plus template and output does not fit the context.
+
+### UD-Q4_K_XL (entry `qwen4-35b-q4kxl`)
+
+Kept next to IQ4_XS to compare quality. Only shard 1 (24.7 GB) was
+downloaded; shard 2 (engram) is byte-identical to the IQ4_XS one (same
+Hugging Face hash) and is a hardlink, so deleting `UD-IQ4_XS/` is safe.
+
+llama-bench at 64k, no MTP, desktop at ~2.2 GB VRAM (IQ4_XS for comparison):
+
+| n_cpu_moe | Q4_K_XL peak VRAM | pp512 | tg64 | IQ4_XS peak VRAM | pp512 | tg64 |
+|---|---|---|---|---|---|---|
+| 20 | OOM | | | 14,472 MiB | 1,024 t/s | 65.1 t/s |
+| 22 | OOM | | | | | |
+| 24 | 15,466 MiB | 862 t/s | 56.5 t/s | | | |
+| 26 | 14,358 MiB | 829 t/s | 53.0 t/s | 11,948 MiB | 957 t/s | 58.2 t/s |
+| 28 | 13,204 MiB | 785 t/s | 50.5 t/s | | | |
+
+llama-server with MTP n-max 2, thinking and the final sampling:
+
+| setup | 8k | 32k | 64k | pp | accepted drafts | peak VRAM |
+|---|---|---|---|---|---|---|
+| IQ4_XS, ncmoe 20 | 80.2 t/s | 84.8 t/s | 78.7 t/s | ~750 t/s | 66-72 % | 15,354 MiB |
+| Q4_K_XL, ncmoe 26 | 69.2 t/s | 67.0 t/s | 66.6 t/s | ~530 t/s | 70-74 % | 15,318 MiB |
+| Q4_K_XL, ncmoe 28 | 64.9 t/s | 61.9 t/s | 61.7 t/s | ~500 t/s | 65-72 % | 14,190 MiB |
+
+At the same VRAM headroom, Q4_K_XL is ~15-20 % slower in generation and
+~30 % slower in prompt processing. In the docs-research benchmark it seemed
+slightly more careful, but both are close; the research path the model
+takes matters more than the quant. Both entries are kept for now.
+
+`hf download` keeps the repo's quant subfolders, so these models were
+downloaded with `--local-dir ~/models/qwen4`. `scripts/download.sh` would
+nest them (`UD-Q4_K_XL/UD-Q4_K_XL/`) and should not be used for them.
 
 RAM: "used" stayed unchanged; expert weights and the engram live in the
 page cache via mmap.

@@ -90,6 +90,21 @@
           "limit": { "context": 58000, "output": 8192 }
         }
       }
+    },
+    "llama-qwen4-35b-q4kxl": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local llama.cpp (Orchestrator)",
+      "options": {
+        "baseURL": "http://192.168.0.100:8082/qwen4-35b-q4kxl/v1",
+        "apiKey": "not-needed"
+      },
+      "models": {
+        "qwen4-35b-q4kxl": {
+          "name": "Qwen 4 35B-A3B UD-Q4_K_XL",
+          "tool_call": true,
+          "limit": { "context": 58000, "output": 8192 }
+        }
+      }
     }
   },
   "model": "llama-qwen36-35b/qwen36-35b-q4",
