@@ -165,9 +165,10 @@ At the same VRAM headroom, Q4_K_XL is ~15-20 % slower in generation and
 slightly more careful, but both are close; the research path the model
 takes matters more than the quant. Both entries are kept for now.
 
-`hf download` keeps the repo's quant subfolders, so these models were
-downloaded with `--local-dir ~/models/qwen4`. `scripts/download.sh` would
-nest them (`UD-Q4_K_XL/UD-Q4_K_XL/`) and should not be used for them.
+`hf download` keeps the repo's quant subfolders, so both entries set
+`download_dir: ~/models/qwen4` for `scripts/download.sh`. A dry run
+(`hf download ... --dry-run`) finds all files present for both entries,
+including the hardlinked shard 2, so nothing is downloaded again.
 
 RAM: "used" stayed unchanged; expert weights and the engram live in the
 page cache via mmap.

@@ -149,6 +149,8 @@ models:
     repo: unsloth/Qwen4-35B-A3B-GGUF
     include: "UD-IQ4_XS/*"
     local_dir: ~/models/qwen4/UD-IQ4_XS
+    # repo keeps quants in subfolders; download.sh uses this as --local-dir
+    download_dir: ~/models/qwen4
     serve:
       host: 0.0.0.0
       port: 8089
@@ -181,6 +183,7 @@ models:
     repo: unsloth/Qwen4-35B-A3B-GGUF
     include: "UD-Q4_K_XL/*"
     local_dir: ~/models/qwen4/UD-Q4_K_XL
+    download_dir: ~/models/qwen4
     serve:
       host: 0.0.0.0
       port: 8091
