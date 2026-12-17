@@ -86,6 +86,9 @@ llm-local/
       (currently `llm_orchestrator`)
 - [ ] Replace `gopkg.in/yaml.v3` (archived 2025-04-01, unmaintained) with the
       maintained drop-in `go.yaml.in/yaml/v3` (only the import path changes)
+- [ ] Decode `models.yaml` with `KnownFields(true)` so unknown fields fail
+      loudly (a stale binary silently ignored the new qwen4 fields). Add
+      `download_dir` (only used by `download.sh`) to the struct first.
 - [ ] Config path: `loadConfig()` currently derives `models.yaml` from the
       binary location (`<binary dir>/../models.yaml`). Moving the binary breaks
       this. Replace with a `-config` flag (default: repo `models.yaml`) or an
