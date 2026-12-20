@@ -86,6 +86,8 @@ type Orchestrator struct {
 	now            func() time.Time
 	idleTimeout    time.Duration
 	tickerInterval time.Duration
+
+	upstreamAddress string
 }
 
 const sharedPort = 18888
@@ -557,7 +559,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	o.lastActivity.Store(o.now().UnixNano())
 
 	// realPath keeps its leading slash when no model prefix was stripped.
-	upstream := fmt.Sprintf("http://127.0.0.1:%d/%s", sharedPort, strings.TrimPrefix(realPath, "/"))
+	upstream := fmt.Sprintf("%s/%s", o.upstreamAddress, strings.TrimPrefix(realPath, "/"))
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream, r.Body)
 	if err != nil {
@@ -641,19 +643,22 @@ func (o *Orchestrator) runIdleChecker() {
 }
 
 func main() {
+	upstreamAddress := fmt.Sprintf("http://127.0.0.1:%d", sharedPort)
+
 	orchestrator := &Orchestrator{
 		launcher: realLauncher{},
 		checkReady: func() (bool, error) {
-			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", sharedPort))
+			resp, err := http.Get(upstreamAddress + "/health")
 			if err != nil {
 				return false, err
 			}
 			defer resp.Body.Close()
 			return resp.StatusCode == http.StatusOK, nil
 		},
-		now:            time.Now,
-		idleTimeout:    15 * time.Minute,
-		tickerInterval: 60 * time.Second,
+		now:             time.Now,
+		idleTimeout:     15 * time.Minute,
+		tickerInterval:  60 * time.Second,
+		upstreamAddress: upstreamAddress,
 	}
 
 	orchestrator.loadConfig()

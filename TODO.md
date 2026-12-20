@@ -45,7 +45,7 @@ should leave the service buildable and running.
 - [x] Readiness check injectable (currently polls `/health` on port 18888)
 - [x] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
       interval as fields, so tests do not wait 15 minutes
-- [ ] Upstream address as a field instead of the `sharedPort` constant,
+- [x] Upstream address as a field instead of the `sharedPort` constant,
       so tests can point it at an `httptest.Server`
 
 ## Phase 3: Tests
