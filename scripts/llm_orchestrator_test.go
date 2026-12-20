@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -81,5 +83,74 @@ func TestIdleCheckerDoesNotStopWhileInFlight(t *testing.T) {
 
 	if handleAfter == nil {
 		t.Fatalf("idle checker stopped the server while inFlight was non-zero; handle is nil")
+	}
+}
+
+func TestIdleCheckerDoesStopWhenNothingInFlight(t *testing.T) {
+	var events []event
+	handle := newFakeHandle("test-model", &events)
+
+	o := &Orchestrator{
+		handle:         handle,
+		currentModel:   "test-model",
+		now:            time.Now,
+		idleTimeout:    5 * time.Millisecond,
+		tickerInterval: 1 * time.Millisecond,
+	}
+
+	o.lastActivity.Store(time.Now().Add(-2 * time.Millisecond).UnixNano()) // Some time ago to potentially trigger idle timeout
+
+	// Start the idle checker in a separate goroutine
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go o.runIdleChecker(ctx)
+	time.Sleep(20 * time.Millisecond) // Wait for a few ticks
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	handleAfter := o.handle
+
+	if handleAfter != nil {
+		t.Fatalf("idle checker didn't stop the server while inFlight was zero; still handle there: %v", handleAfter)
+	}
+}
+
+func TestLateRequestIsNotProxiedToDeadServer(t *testing.T) {
+	// Set up a fake backend server that will respond with 200 OK
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	var events []event
+	handle := newFakeHandle("test-model", &events)
+
+	o := &Orchestrator{
+		handle:          handle,
+		currentModel:    "test-model",
+		launcher:        &fakeLauncher{events: &events},
+		models:          map[string]modelConfig{"test-model": {Name: "test-model"}},
+		checkReady:      func() (bool, error) { return true, nil },
+		upstreamAddress: backend.URL,
+		now:             time.Now,
+		idleTimeout:     2 * time.Millisecond,
+		tickerInterval:  1 * time.Millisecond,
+	}
+
+	o.lastActivity.Store(time.Now().Add(-2 * time.Millisecond).UnixNano()) // Some time ago to potentially trigger idle timeout
+
+	// Start the idle checker in a separate goroutine
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go o.runIdleChecker(ctx)
+	time.Sleep(10 * time.Millisecond) // Wait for a few ticks until the server is stopped
+
+	// Simulate a late request after the server has been stopped
+	req := httptest.NewRequest(http.MethodGet, "/test-model/v1/models", nil)
+	w := httptest.NewRecorder()
+	o.handler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status code %d, but got %d", http.StatusOK, w.Code)
 	}
 }

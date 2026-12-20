@@ -52,11 +52,11 @@ should leave the service buildable and running.
 
 Regression tests for the bugs found on 2026-12-04 first:
 
-- [ ] `stopServer()` twice in a row works (former `stopOnce` bug)
-- [ ] Switching models stops the old server before launching the new one
-- [ ] Idle checker does not stop while `inFlight > 0`
-- [ ] Idle checker stops after the timeout when `inFlight == 0`
-- [ ] Request arriving right after the timeout is not proxied to a stopped server
+- [x] `stopServer()` twice in a row works (former `stopOnce` bug)
+- [x] Switching models stops the old server before launching the new one
+- [x] Idle checker does not stop while `inFlight > 0`
+- [x] Idle checker stops after the timeout when `inFlight == 0`
+- [x] Request arriving right after the timeout is not proxied to a stopped server
 
 Then the rest:
 
