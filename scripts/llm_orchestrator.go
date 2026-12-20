@@ -70,6 +70,9 @@ type Orchestrator struct {
 
 	currentModel string
 
+	// true if the server is ready to accept requests; false if it is stopped or loading.
+	checkReady func() (bool, error)
+
 	// Read by /status without taking serverMu, which is held during model loads.
 	status atomic.Pointer[statusResponse]
 	// Last time the model was actively used (unix nanoseconds).
@@ -368,12 +371,9 @@ func (o *Orchestrator) waitReady(exited <-chan struct{}) error {
 	defer cancel()
 
 	for {
-		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", sharedPort))
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
+		ready, _ := o.checkReady()
+		if ready {
+			return nil
 		}
 
 		select {
@@ -639,7 +639,17 @@ func (o *Orchestrator) runIdleChecker() {
 }
 
 func main() {
-	orchestrator := &Orchestrator{launcher: realLauncher{}}
+	orchestrator := &Orchestrator{
+		launcher: realLauncher{},
+		checkReady: func() (bool, error) {
+			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", sharedPort))
+			if err != nil {
+				return false, err
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode == http.StatusOK, nil
+		},
+	}
 
 	orchestrator.loadConfig()
 	orchestrator.setStatus("", "stopped")

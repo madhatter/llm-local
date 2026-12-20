@@ -34,7 +34,7 @@ should leave the service buildable and running.
 
 ## Phase 2: Make external dependencies injectable
 
-- [ ] Process launcher interface so tests do not start `llama-server`:
+- [x] Process launcher interface so tests do not start `llama-server`:
   ```go
   type serverLauncher interface {
       Launch(cfg modelConfig) (serverHandle, error)
@@ -42,7 +42,7 @@ should leave the service buildable and running.
   ```
   - Real implementation wraps `exec.Command("llama-server", ...)`
   - Fake implementation records launch/stop calls and can simulate failures
-- [ ] Readiness check injectable (currently polls `/health` on port 18888)
+- [x] Readiness check injectable (currently polls `/health` on port 18888)
 - [ ] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
       interval as fields, so tests do not wait 15 minutes
 - [ ] Upstream address as a field instead of the `sharedPort` constant,
