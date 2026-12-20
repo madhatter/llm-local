@@ -626,19 +626,24 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 }
 
 // runIdleChecker periodically checks if the server has been idle for too long and stops it if necessary.
-func (o *Orchestrator) runIdleChecker() {
+func (o *Orchestrator) runIdleChecker(ctx context.Context) {
 	ticker := time.NewTicker(o.tickerInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		o.mu.Lock()
-		idle := o.currentModel != "" &&
-			o.inFlight.Load() == 0 &&
-			o.now().Sub(time.Unix(0, o.lastActivity.Load())) > o.idleTimeout
-		if idle {
-			log.Printf("Idle timeout reached for '%s', stopping server...", o.currentModel)
-			o.stopServer()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			o.mu.Lock()
+			idle := o.currentModel != "" &&
+				o.inFlight.Load() == 0 &&
+				o.now().Sub(time.Unix(0, o.lastActivity.Load())) > o.idleTimeout
+			if idle {
+				log.Printf("Idle timeout reached for '%s', stopping server...", o.currentModel)
+				o.stopServer()
+			}
+			o.mu.Unlock()
 		}
-		o.mu.Unlock()
 	}
 }
 
@@ -678,7 +683,7 @@ func main() {
 	}()
 
 	// Idle timeout: stop the model server after 15 minutes of inactivity.
-	go orchestrator.runIdleChecker()
+	go orchestrator.runIdleChecker(context.Background())
 
 	addr := fmt.Sprintf(":%d", 8082)
 	log.Printf("Orchestrator listening on %s", addr)
