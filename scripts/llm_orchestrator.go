@@ -82,11 +82,13 @@ type Orchestrator struct {
 
 	models       map[string]modelConfig
 	defaultModel string
+
+	now            func() time.Time
+	idleTimeout    time.Duration
+	tickerInterval time.Duration
 }
 
 const sharedPort = 18888
-
-const idleTimeout = 15 * time.Minute
 
 // loadConfig reads models.yaml and an optional OS-specific overlay into o.models.
 func (o *Orchestrator) loadConfig() {
@@ -527,7 +529,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		o.lastActivity.Store(time.Now().UnixNano())
+		o.lastActivity.Store(o.now().UnixNano())
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(switchResponse{
 			CurrentModel: o.currentModel,
@@ -541,7 +543,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	o.inFlight.Add(1)
 	defer func() {
 		o.inFlight.Add(-1)
-		o.lastActivity.Store(time.Now().UnixNano())
+		o.lastActivity.Store(o.now().UnixNano())
 	}()
 
 	modelName := o.resolveModel(path)
@@ -552,7 +554,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	o.lastActivity.Store(time.Now().UnixNano())
+	o.lastActivity.Store(o.now().UnixNano())
 
 	// realPath keeps its leading slash when no model prefix was stripped.
 	upstream := fmt.Sprintf("http://127.0.0.1:%d/%s", sharedPort, strings.TrimPrefix(realPath, "/"))
@@ -623,13 +625,13 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 
 // runIdleChecker periodically checks if the server has been idle for too long and stops it if necessary.
 func (o *Orchestrator) runIdleChecker() {
-	ticker := time.NewTicker(60 * time.Second)
+	ticker := time.NewTicker(o.tickerInterval)
 	defer ticker.Stop()
 	for range ticker.C {
 		o.mu.Lock()
 		idle := o.currentModel != "" &&
 			o.inFlight.Load() == 0 &&
-			time.Since(time.Unix(0, o.lastActivity.Load())) > idleTimeout
+			o.now().Sub(time.Unix(0, o.lastActivity.Load())) > o.idleTimeout
 		if idle {
 			log.Printf("Idle timeout reached for '%s', stopping server...", o.currentModel)
 			o.stopServer()
@@ -649,6 +651,9 @@ func main() {
 			defer resp.Body.Close()
 			return resp.StatusCode == http.StatusOK, nil
 		},
+		now:            time.Now,
+		idleTimeout:    15 * time.Minute,
+		tickerInterval: 60 * time.Second,
 	}
 
 	orchestrator.loadConfig()

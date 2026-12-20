@@ -43,7 +43,7 @@ should leave the service buildable and running.
   - Real implementation wraps `exec.Command("llama-server", ...)`
   - Fake implementation records launch/stop calls and can simulate failures
 - [x] Readiness check injectable (currently polls `/health` on port 18888)
-- [ ] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
+- [x] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
       interval as fields, so tests do not wait 15 minutes
 - [ ] Upstream address as a field instead of the `sharedPort` constant,
       so tests can point it at an `httptest.Server`
