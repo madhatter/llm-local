@@ -64,11 +64,14 @@ type rootConfig struct {
 }
 
 type Orchestrator struct {
-	mu            sync.Mutex
-	currentModel  string
-	serverProcess *exec.Cmd
-	// Closed when the current llama-server process has exited.
-	serverExited chan struct{}
+	mu       sync.Mutex
+	launcher serverLauncher
+	handle   serverHandle
+
+	currentModel string
+
+	// true if the server is ready to accept requests; false if it is stopped or loading.
+	checkReady func() (bool, error)
 
 	// Read by /status without taking serverMu, which is held during model loads.
 	status atomic.Pointer[statusResponse]
@@ -79,12 +82,17 @@ type Orchestrator struct {
 
 	models       map[string]modelConfig
 	defaultModel string
+
+	now            func() time.Time
+	idleTimeout    time.Duration
+	tickerInterval time.Duration
+
+	upstreamAddress string
 }
 
 const sharedPort = 18888
 
-const idleTimeout = 15 * time.Minute
-
+// loadConfig reads models.yaml and an optional OS-specific overlay into o.models.
 func (o *Orchestrator) loadConfig() {
 	// Resolve the binary's absolute location so config paths work no matter
 	// how the process was invoked (relative path, systemd, other CWD).
@@ -130,6 +138,7 @@ func (o *Orchestrator) loadConfig() {
 	}
 }
 
+// mergeServe overlays non-zero fields from overlay onto base.
 func mergeServe(base, overlay serveConfig) serveConfig {
 	if overlay.Host != "" {
 		base.Host = overlay.Host
@@ -209,6 +218,7 @@ func mergeServe(base, overlay serveConfig) serveConfig {
 	return base
 }
 
+// findModelFile returns the first .gguf file found in localDir, expanding a leading ~.
 func findModelFile(localDir string) (string, error) {
 	dir := filepath.Clean(localDir)
 	if strings.HasPrefix(dir, "~") {
@@ -232,6 +242,7 @@ var hasLoadMode = sync.OnceValue(func() bool {
 	return strings.Contains(string(out), "--load-mode")
 })
 
+// buildArgs assembles the llama-server command-line arguments for cfg.
 func buildArgs(cfg modelConfig) []string {
 	modelFile, err := findModelFile(cfg.LocalDir)
 	if err != nil {
@@ -319,33 +330,27 @@ func buildArgs(cfg modelConfig) []string {
 	return args
 }
 
-func expandHome(path string) string {
-	if strings.HasPrefix(path, "~/") {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, path[2:])
-	}
-	return path
-}
-
-// stopServer must be called with serverMu held.
+// stopServer stops the current llama-server process, if any, escalating to
+// SIGKILL if it doesn't exit within 10s, then resets the orchestrator's state
+// to "stopped". Caller must hold o.mu.
 func (o *Orchestrator) stopServer() {
-	if o.serverProcess != nil && o.serverProcess.Process != nil {
+	if o.handle != nil {
 		log.Printf("Stopping server for '%s'...", o.currentModel)
-		o.serverProcess.Process.Signal(syscall.SIGTERM)
+		o.handle.Stop()
 		select {
-		case <-o.serverExited:
+		case <-o.handle.Exited():
 		case <-time.After(10 * time.Second):
-			o.serverProcess.Process.Kill()
-			<-o.serverExited
+			o.handle.Kill()
+			<-o.handle.Exited()
 		}
 		log.Println("Server stopped, VRAM freed.")
 	}
-	o.serverProcess = nil
-	o.serverExited = nil
+	o.handle = nil
 	o.currentModel = ""
 	o.setStatus("", "stopped")
 }
 
+// setStatus atomically publishes the current model and state for /status.
 func (o *Orchestrator) setStatus(model, state string) {
 	o.status.Store(&statusResponse{
 		CurrentModel:  model,
@@ -354,9 +359,10 @@ func (o *Orchestrator) setStatus(model, state string) {
 	})
 }
 
+// serverHasExited reports whether the current handle's process has exited.
 func (o *Orchestrator) serverHasExited() bool {
 	select {
-	case <-o.serverExited:
+	case <-o.handle.Exited():
 		return true
 	default:
 		return false
@@ -369,12 +375,9 @@ func (o *Orchestrator) waitReady(exited <-chan struct{}) error {
 	defer cancel()
 
 	for {
-		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health", sharedPort))
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
+		ready, _ := o.checkReady()
+		if ready {
+			return nil
 		}
 
 		select {
@@ -387,11 +390,66 @@ func (o *Orchestrator) waitReady(exited <-chan struct{}) error {
 	}
 }
 
+type serverHandle interface {
+	Exited() <-chan struct{}
+	Stop()
+	Kill()
+}
+
+type realHandle struct {
+	cmd    *exec.Cmd
+	exited <-chan struct{}
+}
+
+// Exited returns a channel that is closed once the process has exited.
+func (h *realHandle) Exited() <-chan struct{} {
+	return h.exited
+}
+
+// Stop asks the process to terminate via SIGTERM.
+func (h *realHandle) Stop() {
+	if h.cmd.Process != nil {
+		h.cmd.Process.Signal(syscall.SIGTERM)
+	}
+}
+
+// Kill forcibly terminates the process via SIGKILL.
+func (h *realHandle) Kill() {
+	if h.cmd.Process != nil {
+		h.cmd.Process.Kill()
+	}
+}
+
+type serverLauncher interface {
+	Launch(cfg modelConfig) (serverHandle, error)
+}
+
+type realLauncher struct{}
+
+// Launch starts llama-server for cfg and returns a handle to the running process.
+func (realLauncher) Launch(cfg modelConfig) (serverHandle, error) {
+	args := buildArgs(cfg)
+	cmd := exec.Command("llama-server", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("failed to start llama-server: %w", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(exited)
+	}()
+	return &realHandle{cmd: cmd, exited: exited}, nil
+}
+
+// startServer ensures modelName is the running server, (re)launching it via
+// o.launcher if it isn't already active, and waits until it is ready.
 func (o *Orchestrator) startServer(modelName string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.currentModel == modelName && o.serverProcess != nil && !o.serverHasExited() {
+	if o.currentModel == modelName && o.handle != nil && !o.serverHasExited() {
 		return nil
 	}
 
@@ -399,34 +457,19 @@ func (o *Orchestrator) startServer(modelName string) error {
 
 	cfg, ok := o.models[modelName]
 	if !ok {
-		return fmt.Errorf("unknown model: %s", modelName)
+		return fmt.Errorf("model '%s' not found", modelName)
 	}
 
-	args := buildArgs(cfg)
 	log.Printf("Starting server for '%s'...", modelName)
-
-	o.serverProcess = exec.Command("llama-server", args...)
-	o.serverProcess.Stdout = os.Stdout
-	o.serverProcess.Stderr = os.Stderr
-	if err := o.serverProcess.Start(); err != nil {
-		o.serverProcess = nil
-		return fmt.Errorf("failed to start llama-server: %w", err)
+	handle, err := o.launcher.Launch(cfg)
+	if err != nil {
+		return err
 	}
-
-	cmd := o.serverProcess
-	exited := make(chan struct{})
-	go func() {
-		err := cmd.Wait()
-		log.Printf("llama-server for '%s' exited: %v", modelName, err)
-		// stopServer waits on exited before resetting the status, so this cannot override it.
-		o.setStatus(modelName, "exited")
-		close(exited)
-	}()
-	o.serverExited = exited
+	o.handle = handle
 	o.currentModel = modelName
 	o.setStatus(modelName, "loading")
 
-	if err := o.waitReady(exited); err != nil {
+	if err := o.waitReady(handle.Exited()); err != nil {
 		o.stopServer()
 		return err
 	}
@@ -436,6 +479,7 @@ func (o *Orchestrator) startServer(modelName string) error {
 	return nil
 }
 
+// resolveModel finds a configured model name within path, falling back to the default model.
 func (o *Orchestrator) resolveModel(path string) string {
 	for part := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
 		if _, match := o.models[part]; match {
@@ -445,6 +489,7 @@ func (o *Orchestrator) resolveModel(path string) string {
 	return o.defaultModel
 }
 
+// stripPrefix removes a leading /model/ segment from path, if present.
 func stripPrefix(path, model string) string {
 	idx := strings.Index(path, "/"+model+"/")
 	if idx >= 0 {
@@ -469,6 +514,8 @@ type switchResponse struct {
 	Message      string `json:"message"`
 }
 
+// handler serves /status and /switch/, and otherwise proxies requests to the
+// active llama-server after making sure it is running.
 func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
@@ -484,7 +531,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		o.lastActivity.Store(time.Now().UnixNano())
+		o.lastActivity.Store(o.now().UnixNano())
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(switchResponse{
 			CurrentModel: o.currentModel,
@@ -498,7 +545,7 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 	o.inFlight.Add(1)
 	defer func() {
 		o.inFlight.Add(-1)
-		o.lastActivity.Store(time.Now().UnixNano())
+		o.lastActivity.Store(o.now().UnixNano())
 	}()
 
 	modelName := o.resolveModel(path)
@@ -509,10 +556,10 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	o.lastActivity.Store(time.Now().UnixNano())
+	o.lastActivity.Store(o.now().UnixNano())
 
 	// realPath keeps its leading slash when no model prefix was stripped.
-	upstream := fmt.Sprintf("http://127.0.0.1:%d/%s", sharedPort, strings.TrimPrefix(realPath, "/"))
+	upstream := fmt.Sprintf("%s/%s", o.upstreamAddress, strings.TrimPrefix(realPath, "/"))
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream, r.Body)
 	if err != nil {
@@ -580,13 +627,13 @@ func (o *Orchestrator) handler(w http.ResponseWriter, r *http.Request) {
 
 // runIdleChecker periodically checks if the server has been idle for too long and stops it if necessary.
 func (o *Orchestrator) runIdleChecker() {
-	ticker := time.NewTicker(60 * time.Second)
+	ticker := time.NewTicker(o.tickerInterval)
 	defer ticker.Stop()
 	for range ticker.C {
 		o.mu.Lock()
 		idle := o.currentModel != "" &&
 			o.inFlight.Load() == 0 &&
-			time.Since(time.Unix(0, o.lastActivity.Load())) > idleTimeout
+			o.now().Sub(time.Unix(0, o.lastActivity.Load())) > o.idleTimeout
 		if idle {
 			log.Printf("Idle timeout reached for '%s', stopping server...", o.currentModel)
 			o.stopServer()
@@ -596,7 +643,23 @@ func (o *Orchestrator) runIdleChecker() {
 }
 
 func main() {
-	orchestrator := &Orchestrator{}
+	upstreamAddress := fmt.Sprintf("http://127.0.0.1:%d", sharedPort)
+
+	orchestrator := &Orchestrator{
+		launcher: realLauncher{},
+		checkReady: func() (bool, error) {
+			resp, err := http.Get(upstreamAddress + "/health")
+			if err != nil {
+				return false, err
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode == http.StatusOK, nil
+		},
+		now:             time.Now,
+		idleTimeout:     15 * time.Minute,
+		tickerInterval:  60 * time.Second,
+		upstreamAddress: upstreamAddress,
+	}
 
 	orchestrator.loadConfig()
 	orchestrator.setStatus("", "stopped")

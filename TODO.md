@@ -34,7 +34,7 @@ should leave the service buildable and running.
 
 ## Phase 2: Make external dependencies injectable
 
-- [ ] Process launcher interface so tests do not start `llama-server`:
+- [x] Process launcher interface so tests do not start `llama-server`:
   ```go
   type serverLauncher interface {
       Launch(cfg modelConfig) (serverHandle, error)
@@ -42,10 +42,10 @@ should leave the service buildable and running.
   ```
   - Real implementation wraps `exec.Command("llama-server", ...)`
   - Fake implementation records launch/stop calls and can simulate failures
-- [ ] Readiness check injectable (currently polls `/health` on port 18888)
-- [ ] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
+- [x] Readiness check injectable (currently polls `/health` on port 18888)
+- [x] Clock injectable (`now func() time.Time`) and `idleTimeout` / ticker
       interval as fields, so tests do not wait 15 minutes
-- [ ] Upstream address as a field instead of the `sharedPort` constant,
+- [x] Upstream address as a field instead of the `sharedPort` constant,
       so tests can point it at an `httptest.Server`
 
 ## Phase 3: Tests
@@ -86,6 +86,9 @@ llm-local/
       (currently `llm_orchestrator`)
 - [ ] Replace `gopkg.in/yaml.v3` (archived 2025-04-01, unmaintained) with the
       maintained drop-in `go.yaml.in/yaml/v3` (only the import path changes)
+- [ ] Decode `models.yaml` with `KnownFields(true)` so unknown fields fail
+      loudly (a stale binary silently ignored the new qwen4 fields). Add
+      `download_dir` (only used by `download.sh`) to the struct first.
 - [ ] Config path: `loadConfig()` currently derives `models.yaml` from the
       binary location (`<binary dir>/../models.yaml`). Moving the binary breaks
       this. Replace with a `-config` flag (default: repo `models.yaml`) or an
